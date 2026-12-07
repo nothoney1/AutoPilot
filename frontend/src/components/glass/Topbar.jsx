@@ -11,6 +11,7 @@ import {
   ArrowRight,
   Cpu,
   Settings,
+  LogIn,
   LogOut,
   Wrench,
   GitBranch,
@@ -366,8 +367,12 @@ export function Topbar() {
                 className="absolute right-0 top-full mt-2 w-56 rounded-[24px] bg-[#211d1c]/95 backdrop-blur-2xl border border-white/[0.18] shadow-glass-window p-3 z-40"
               >
                 <div className="px-2.5 py-2 border-b border-white/[0.1] mb-1.5">
-                  <div className="text-xs font-semibold text-white">{profile?.name || 'Operator'}</div>
-                  <div className="text-[11px] text-white/55">{profile?.role || 'Automation Lead'}</div>
+                  <div className="text-xs font-semibold text-white">
+                    {authUser?.display_name || profile?.name || 'Operator'}
+                  </div>
+                  <div className="text-[11px] text-white/55">
+                    {authUser ? `${authUser.username} · ${authUser.role}` : profile?.role || 'Automation Lead'}
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -391,7 +396,7 @@ export function Topbar() {
                   <Settings className="h-3.5 w-3.5 text-white/70" />
                   Preferences
                 </button>
-                {authUser && (
+                {authUser ? (
                   <button
                     type="button"
                     onClick={async () => {
@@ -402,6 +407,18 @@ export function Topbar() {
                   >
                     <LogOut className="h-3.5 w-3.5 text-rose-300" />
                     Sign out
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false)
+                      navigate('/login')
+                    }}
+                    className="w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs text-white/85 hover:bg-white/[0.10] transition"
+                  >
+                    <LogIn className="h-3.5 w-3.5 text-accent" />
+                    Sign in / Create owner
                   </button>
                 )}
               </motion.div>
