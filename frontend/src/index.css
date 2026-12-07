@@ -1,0 +1,208 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --accent: #4F6EF7;
+  --accent-rgb: 79 110 247;
+  --accent-soft: rgba(79, 110, 247, 0.22);
+  --glass-window: rgba(46, 41, 39, 0.56);
+  --glass-card: rgba(255, 255, 255, 0.075);
+  --glass-card-hover: rgba(255, 255, 255, 0.115);
+  --glass-card-sub: rgba(255, 255, 255, 0.05);
+  --glass-pill: rgba(255, 255, 255, 0.11);
+  --glass-border: rgba(255, 255, 255, 0.14);
+  --glass-border-strong: rgba(255, 255, 255, 0.24);
+  --text-primary: rgba(255, 255, 255, 0.94);
+  --text-secondary: rgba(255, 255, 255, 0.68);
+  --text-muted: rgba(255, 255, 255, 0.44);
+  --card-p: 20px;
+  --grid-gap: 16px;
+}
+
+[data-density="compact"] {
+  --card-p: 14px;
+  --grid-gap: 12px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
+  color: var(--text-primary);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Smooth accent transition across glass surfaces */
+.accent-transition {
+  transition: background-color 300ms ease, border-color 300ms ease, color 300ms ease, box-shadow 300ms ease;
+}
+
+/* Spatial frosted window panel */
+.glass-window {
+  background: var(--glass-window);
+  backdrop-filter: blur(44px) saturate(160%);
+  -webkit-backdrop-filter: blur(44px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow: 0 40px 100px -20px rgba(0, 0, 0, 0.72), inset 0 1px 0 0 rgba(255, 255, 255, 0.16);
+}
+
+.glass-card {
+  background: var(--glass-card);
+  border: 1px solid var(--glass-border);
+  box-shadow: 0 18px 40px -12px rgba(0, 0, 0, 0.45), inset 0 1px 0 0 rgba(255, 255, 255, 0.13);
+}
+
+.glass-card-sub {
+  background: var(--glass-card-sub);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.glass-pill {
+  background: var(--glass-pill);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 10px 28px -8px rgba(0, 0, 0, 0.5), inset 0 1px 0 0 rgba(255, 255, 255, 0.18);
+}
+
+/* Slim frosted scrollbars */
+.glass-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.glass-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.glass-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 9999px;
+}
+
+.glass-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* Chat Markdown styling */
+.glass-markdown {
+  font-size: 0.92rem;
+  line-height: 1.6;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.glass-markdown p + p {
+  margin-top: 0.65rem;
+}
+
+.glass-markdown ul,
+.glass-markdown ol {
+  margin: 0.5rem 0;
+  padding-left: 1.25rem;
+}
+
+.glass-markdown li {
+  margin: 0.25rem 0;
+}
+
+.glass-markdown ul {
+  list-style-type: disc;
+}
+
+.glass-markdown ol {
+  list-style-type: decimal;
+}
+
+.glass-markdown h1,
+.glass-markdown h2,
+.glass-markdown h3 {
+  font-weight: 600;
+  color: #fff;
+  margin-top: 0.85rem;
+  margin-bottom: 0.35rem;
+}
+
+.glass-markdown code {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.82em;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 0.1rem 0.38rem;
+  border-radius: 6px;
+}
+
+.glass-markdown pre {
+  margin: 0.6rem 0;
+  padding: 0.85rem;
+  border-radius: 14px;
+  background: rgba(15, 14, 16, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  overflow-x: auto;
+}
+
+.glass-markdown pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+.glass-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.65rem 0;
+  font-size: 0.85rem;
+}
+
+.glass-markdown th,
+.glass-markdown td {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 0.45rem 0.65rem;
+  text-align: left;
+}
+
+.glass-markdown th {
+  background: rgba(255, 255, 255, 0.08);
+  font-weight: 600;
+}
+
+.glass-markdown a {
+  color: rgb(var(--accent-rgb));
+  text-decoration: underline;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ReactFlow Glass OS overrides */
+.react-flow__node {
+  font-family: 'Inter', sans-serif;
+}
+.react-flow__controls button {
+  background: rgba(28, 25, 24, 0.8) !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12) !important;
+  fill: rgba(255, 255, 255, 0.85) !important;
+}
+.react-flow__controls {
+  border-radius: 12px !important;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+}
