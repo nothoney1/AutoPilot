@@ -16,6 +16,7 @@ import {
   Shield,
 } from 'lucide-react'
 import { api } from '../services/api'
+import { useAuthStore } from '../store/useAuthStore'
 import { ACCENTS, WALLPAPER_PRESETS, useUIStore } from '../store/useUIStore'
 import { PageTransition } from '../components/glass/motion'
 import {
@@ -29,6 +30,7 @@ import { MemoryPanel } from '../components/settings/MemoryPanel'
 
 const SETTINGS_TABS = [
   { value: 'models', label: 'Models' },
+  { value: 'accounts', label: 'Accounts' },
   { value: 'memory', label: 'Memory' },
   { value: 'preferences', label: 'Preferences' },
 ]
@@ -39,6 +41,8 @@ export default function Settings() {
   const tab = SETTINGS_TABS.some((t) => t.value === rawTab) ? rawTab : 'models'
 
   const queryClient = useQueryClient()
+  const currentUser = useAuthStore((s) => s.user)
+  const isOwner = currentUser?.role === 'owner'
   const accent = useUIStore((s) => s.accent)
   const setAccent = useUIStore((s) => s.setAccent)
   const density = useUIStore((s) => s.density)
@@ -75,6 +79,11 @@ export default function Settings() {
   const [resetHistory, setResetHistory] = useState(false)
   const [resetting, setResetting] = useState(false)
 
+  const [newUser, setNewUser] = useState({ username: '', password: '', role: 'user', display_name: '' })
+  const [creatingUser, setCreatingUser] = useState(false)
+  const [pwForm, setPwForm] = useState({ current: '', next: '' })
+  const [savingPw, setSavingPw] = useState(false)
+
   const wallInputRef = useRef(null)
 
   const { data: profile } = useQuery({
@@ -101,6 +110,27 @@ export default function Settings() {
     queryKey: ['settings-app'],
     queryFn: () => api.settings.app(),
   })
+
+  const { data: users = [], refetch: refetchUsers } = useQuery({
+    queryKey: ['users'],
+    queryFn: () => api.users.list(),
+    enabled: isOwner,
+  })
+
+  const handleCreateUser = async (e) => {
+    e.preventDefault()
+    setCreatingUser(true)
+    try {
+      await api.users.create({ ...newUser })
+      setNewUser({ username: '', password: '', role: 'user', display_name: '' })
+      await refetchUsers()
+      pushToast({ title: 'Account created', severity: 'success' })
+    } catch (err) {
+      pushToast({ title: 'Create failed', detail: err.message, severity: 'error' })
+    } finally {
+      setCreatingUser(false)
+    }
+  }
 
   useEffect(() => {
     if (profile) setProfileForm(profile)
@@ -485,6 +515,112 @@ export default function Settings() {
         </div>
       )}
 
+      {/* Tab: Accounts */}
+      {tab === 'accounts' && (
+        <div className="space-y-4">
+          {!isOwner ? (
+            <GlassCard>
+              <p className="text-xs text-white/60">
+                Account management is available to the owner only. You are signed in as{' '}
+                <span className="text-white">{currentUser?.username}</span> ({currentUser?.role}).
+              </p>
+            </GlassCard>
+          ) : (
+            <>
+              <GlassCard className="space-y-3">
+                <h2 className="text-sm font-semibold text-white">Create account</h2>
+                <form onSubmit={handleCreateUser} className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                  <input
+                    required
+                    placeholder="Username"
+                    value={newUser.username}
+                    onChange={(e) => setNewUser({ ...newUser, username: e.target.value })}
+                    className="rounded-xl bg-white/[0.08] border border-white/[0.14] px-3 py-1.5 text-xs text-white"
+                  />
+                  <input
+                    required
+                    type="password"
+                    placeholder="Password"
+                    value={newUser.password}
+                    onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
+                    className="rounded-xl bg-white/[0.08] border border-white/[0.14] px-3 py-1.5 text-xs text-white"
+                  />
+                  <input
+                    placeholder="Display name"
+                    value={newUser.display_name}
+                    onChange={(e) => setNewUser({ ...newUser, display_name: e.target.value })}
+                    className="rounded-xl bg-white/[0.08] border border-white/[0.14] px-3 py-1.5 text-xs text-white"
+                  />
+                  <div className="flex gap-2">
+                    <select
+                      value={newUser.role}
+                      onChange={(e) => setNewUser({ ...newUser, role: e.target.value })}
+                      className="flex-1 rounded-xl bg-white/[0.08] border border-white/[0.14] px-2 py-1.5 text-xs text-white"
+                    >
+                      <option value="user">User</option>
+                      <option value="admin">Admin</option>
+                    </select>
+                    <GlassButton type="submit" size="sm" variant="primary" loading={creatingUser}>
+                      Add
+                    </GlassButton>
+                  </div>
+                </form>
+              </GlassCard>
+
+              <GlassCard className="space-y-2.5">
+                <h2 className="text-sm font-semibold text-white">Accounts</h2>
+                <div className="space-y-2">
+                  {users.map((u) => (
+                    <div
+                      key={u.id}
+                      className="rounded-2xl bg-white/[0.04] border border-white/[0.10] p-3 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div>
+                        <div className="text-xs font-semibold text-white flex items-center gap-2">
+                          {u.display_name}
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/[0.08] text-white/70">{u.role}</span>
+                          {u.disabled && <span className="text-[10px] text-rose-300">disabled</span>}
+                        </div>
+                        <div className="text-[11px] text-white/50 font-mono">{u.username}</div>
+                      </div>
+                      <div className="flex gap-2">
+                        <GlassButton
+                          size="xs"
+                          variant="secondary"
+                          onClick={async () => {
+                            const next = u.disabled ? false : true
+                            await api.users.update(u.id, { disabled: next })
+                            await refetchUsers()
+                          }}
+                        >
+                          {u.disabled ? 'Enable' : 'Disable'}
+                        </GlassButton>
+                        {u.role !== 'owner' && (
+                          <GlassButton
+                            size="xs"
+                            variant="danger"
+                            onClick={async () => {
+                              if (!window.confirm(`Delete account ${u.username}?`)) return
+                              await api.users.remove(u.id)
+                              await refetchUsers()
+                            }}
+                          >
+                            Delete
+                          </GlassButton>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  {users.length === 0 && (
+                    <div className="text-xs text-white/50">No accounts yet. Bootstrap an owner first.</div>
+                  )}
+                </div>
+              </GlassCard>
+            </>
+          )}
+        </div>
+      )}
+
       {/* Tab 2: Memory */}
       {tab === 'memory' && <MemoryPanel />}
 
@@ -733,6 +869,48 @@ export default function Settings() {
               </div>
             </GlassCard>
           </div>
+
+          {/* Account password */}
+          <GlassCard className="space-y-3">
+            <h2 className="text-sm font-semibold text-white">Account</h2>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault()
+                setSavingPw(true)
+                try {
+                  await api.account.update({
+                    current_password: pwForm.current,
+                    new_password: pwForm.next,
+                  })
+                  setPwForm({ current: '', next: '' })
+                  pushToast({ title: 'Password updated', severity: 'success' })
+                } catch (err) {
+                  pushToast({ title: 'Password update failed', detail: err.message, severity: 'error' })
+                } finally {
+                  setSavingPw(false)
+                }
+              }}
+              className="grid grid-cols-1 sm:grid-cols-3 gap-2.5"
+            >
+              <input
+                type="password"
+                placeholder="Current password"
+                value={pwForm.current}
+                onChange={(e) => setPwForm({ ...pwForm, current: e.target.value })}
+                className="rounded-xl bg-white/[0.08] border border-white/[0.14] px-3 py-1.5 text-xs text-white"
+              />
+              <input
+                type="password"
+                placeholder="New password (min 6)"
+                value={pwForm.next}
+                onChange={(e) => setPwForm({ ...pwForm, next: e.target.value })}
+                className="rounded-xl bg-white/[0.08] border border-white/[0.14] px-3 py-1.5 text-xs text-white"
+              />
+              <GlassButton type="submit" size="sm" variant="primary" loading={savingPw}>
+                Change password
+              </GlassButton>
+            </form>
+          </GlassCard>
 
           {/* Danger Zone */}
           <GlassCard className="border-rose-400/25">

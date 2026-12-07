@@ -147,6 +147,25 @@ export const api = {
     reset: (confirm, clear_history = false) => http.post('/settings/reset', { confirm, clear_history }).then((r) => r.data),
   },
 
+  auth: {
+    status: () => http.get('/auth/status').then((r) => r.data),
+    bootstrap: (payload) => http.post('/auth/bootstrap', payload).then((r) => r.data),
+    login: (payload) => http.post('/auth/login', payload).then((r) => r.data),
+    logout: () => http.post('/auth/logout').then((r) => r.data),
+    me: () => http.get('/auth/me').then((r) => r.data),
+  },
+
+  users: {
+    list: () => http.get('/users').then((r) => r.data.users || []),
+    create: (payload) => http.post('/users', payload).then((r) => r.data.user),
+    update: (id, payload) => http.patch(`/users/${encodeURIComponent(id)}`, payload).then((r) => r.data.user),
+    remove: (id) => http.delete(`/users/${encodeURIComponent(id)}`).then((r) => r.data),
+  },
+
+  account: {
+    update: (payload) => http.put('/account', payload).then((r) => r.data.user),
+  },
+
   uploads: {
     send: (file, purpose = 'chat') => {
       const fd = new FormData()

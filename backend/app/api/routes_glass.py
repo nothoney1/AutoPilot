@@ -44,6 +44,15 @@ from app.database import (
     update_task,
 )
 from app.database_glass import (
+    count_owners,
+    count_users,
+    create_user,
+    delete_user,
+    get_user_by_id,
+    get_user_by_username,
+    list_users,
+    revoke_session,
+    update_user,
     compute_analytics_range,
     compute_insights,
     create_workflow,
@@ -186,6 +195,36 @@ class ScheduleUpdateRequest(BaseModel):
 class SettingsResetRequest(BaseModel):
     confirm: str
     clear_history: bool = False
+
+
+class BootstrapOwnerRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=64)
+    password: str = Field(min_length=6, max_length=256)
+    display_name: str = ""
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class CreateUserRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=64)
+    password: str = Field(min_length=6, max_length=256)
+    role: str = "user"
+    display_name: str = ""
+
+
+class UpdateUserRequest(BaseModel):
+    display_name: Optional[str] = None
+    role: Optional[str] = None
+    disabled: Optional[bool] = None
+
+
+class UpdateAccountRequest(BaseModel):
+    display_name: Optional[str] = None
+    current_password: Optional[str] = None
+    new_password: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -1013,8 +1052,29 @@ async def run_schedule_now(schedule_id: str, request: Request) -> Dict[str, Any]
 
 
 # ---------------------------------------------------------------------------
-# Auth Status
+# Web Auth (login / accounts / owner)
 # ---------------------------------------------------------------------------
+
+
+def _public_user(u: Dict[str, Any]) -> Dict[str, Any]:
+    from app.auth import public_user
+
+    return public_user(u)
+
+
+def _current_user(request: Request) -> Optional[Dict[str, Any]]:
+    from app.auth import current_user
+
+    return current_user(request, db_path=_db(request))
+
+
+def _require_owner(request: Request) -> Dict[str, Any]:
+    from app.auth import require_owner
+
+    try:
+        return require_owner(request, db_path=_db(request))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @glass_router.get("/auth/status")
@@ -1022,10 +1082,168 @@ def get_auth_status(request: Request) -> Dict[str, Any]:
     from app.security import get_configured_api_token, is_local_client
 
     client_host = request.client.host if request.client else ""
+    user = _current_user(request)
     return {
         "auth_required": bool(get_configured_api_token()),
         "is_localhost": is_local_client(client_host),
+        "login_enabled": count_users(db_path=_db(request)) > 0,
+        "user": _public_user(user) if user else None,
     }
+
+
+@glass_router.post("/auth/bootstrap")
+def bootstrap_owner_route(payload: BootstrapOwnerRequest, request: Request) -> Dict[str, Any]:
+    from app.auth import bootstrap_owner, validate_credentials
+    from app.security import is_local_client
+
+    db_path = _db(request)
+    client_host = request.client.host if request.client else ""
+    if count_users(db_path=db_path) > 0:
+        raise HTTPException(status_code=409, detail="An owner account already exists. Please log in.")
+    # Bootstrap is only allowed from localhost (first-run setup).
+    if not is_local_client(client_host):
+        raise HTTPException(status_code=403, detail="Bootstrap is only allowed from localhost")
+    err = validate_credentials(payload.username, payload.password)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    try:
+        user, token = bootstrap_owner(
+            payload.username, payload.password, payload.display_name, db_path=db_path
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"token": token, "user": _public_user(user)}
+
+
+@glass_router.post("/auth/login")
+def login_route(payload: LoginRequest, request: Request) -> Dict[str, Any]:
+    from app.auth import login
+
+    db_path = _db(request)
+    try:
+        user, token = login(payload.username, payload.password, db_path=db_path)
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    return {"token": token, "user": _public_user(user)}
+
+
+@glass_router.post("/auth/logout")
+def logout_route(request: Request) -> Dict[str, Any]:
+    from app.auth import extract_session_token
+
+    token = extract_session_token(request)
+    if token:
+        revoke_session(token, db_path=_db(request))
+    return {"ok": True}
+
+
+@glass_router.get("/auth/me")
+def auth_me(request: Request) -> Dict[str, Any]:
+    user = _current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return {"user": _public_user(user)}
+
+
+@glass_router.get("/users")
+def list_users_route(request: Request) -> Dict[str, Any]:
+    _require_owner(request)
+    db_path = _db(request)
+    return {"users": [_public_user(u) for u in list_users(db_path=db_path)]}
+
+
+@glass_router.post("/users")
+def create_user_route(payload: CreateUserRequest, request: Request) -> Dict[str, Any]:
+    _require_owner(request)
+    from app.auth import hash_password, validate_credentials
+
+    db_path = _db(request)
+    err = validate_credentials(payload.username, payload.password)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    if payload.role not in ("admin", "user"):
+        raise HTTPException(status_code=400, detail="Role must be 'admin' or 'user'")
+    existing = get_user_by_username(payload.username, db_path=db_path)
+    if existing:
+        raise HTTPException(status_code=409, detail="Username already taken")
+    salt, h = hash_password(payload.password)
+    user = create_user(
+        username=payload.username,
+        password_hash=h,
+        salt=salt,
+        role=payload.role,
+        display_name=payload.display_name or payload.username,
+        db_path=db_path,
+    )
+    return {"user": _public_user(user)}
+
+
+@glass_router.patch("/users/{user_id}")
+def update_user_route(user_id: str, payload: UpdateUserRequest, request: Request) -> Dict[str, Any]:
+    owner = _require_owner(request)
+    db_path = _db(request)
+    target = get_user_by_id(user_id, db_path=db_path)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    # Prevent demoting/disabling the last owner
+    if target["role"] == "owner" and (payload.role and payload.role != "owner"):
+        if count_owners(db_path=db_path) <= 1:
+            raise HTTPException(status_code=400, detail="Cannot demote the last owner")
+    if target["id"] == owner["id"] and payload.disabled:
+        raise HTTPException(status_code=400, detail="Cannot disable your own account")
+    fields: Dict[str, Any] = {}
+    if payload.display_name is not None:
+        fields["display_name"] = payload.display_name
+    if payload.role is not None:
+        if payload.role not in ("owner", "admin", "user"):
+            raise HTTPException(status_code=400, detail="Invalid role")
+        fields["role"] = payload.role
+    if payload.disabled is not None:
+        fields["disabled"] = payload.disabled
+    updated = update_user(user_id, fields, db_path=db_path)
+    return {"user": _public_user(updated)}
+
+
+@glass_router.delete("/users/{user_id}")
+def delete_user_route(user_id: str, request: Request) -> Dict[str, Any]:
+    owner = _require_owner(request)
+    db_path = _db(request)
+    target = get_user_by_id(user_id, db_path=db_path)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    if target["id"] == owner["id"]:
+        raise HTTPException(status_code=400, detail="Cannot delete your own account")
+    if target["role"] == "owner" and count_owners(db_path=db_path) <= 1:
+        raise HTTPException(status_code=400, detail="Cannot delete the last owner")
+    ok = delete_user(user_id, db_path=db_path)
+    return {"deleted": ok}
+
+
+@glass_router.put("/account")
+def update_account_route(payload: UpdateAccountRequest, request: Request) -> Dict[str, Any]:
+    from app.auth import hash_password, verify_password
+
+    user = _current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    db_path = _db(request)
+    fields: Dict[str, Any] = {}
+    if payload.display_name is not None:
+        fields["display_name"] = payload.display_name
+    if payload.new_password:
+        if not payload.current_password:
+            raise HTTPException(status_code=400, detail="Current password required")
+        if not verify_password(payload.current_password, user["_salt"], user["_password_hash"]):
+            raise HTTPException(status_code=400, detail="Current password is incorrect")
+        if len(payload.new_password) < 6:
+            raise HTTPException(status_code=400, detail="New password too short")
+        salt, h = hash_password(payload.new_password)
+        fields["password_hash"] = h
+        fields["salt"] = salt
+    if fields:
+        update_user(user["id"], fields, db_path=db_path)
+    refreshed = get_user_by_id(user["id"], db_path=db_path)
+    return {"user": _public_user(refreshed)}
 
 
 # ---------------------------------------------------------------------------

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -108,6 +109,30 @@ GLASS_SCHEMA = [
         updated_at TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        password_hash TEXT NOT NULL,
+        salt TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'user',
+        display_name TEXT NOT NULL DEFAULT '',
+        disabled INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        last_login_at TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_users_username ON users (username)",
+    """
+    CREATE TABLE IF NOT EXISTS sessions (
+        token TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        revoked INTEGER NOT NULL DEFAULT 0
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id)",
 ]
 
 
@@ -1158,3 +1183,196 @@ def compute_insights(db_path: Optional[str] = None) -> Dict[str, Any]:
         )
 
     return {"insights": insights, "generated_at": now_iso()}
+
+
+# ---------------------------------------------------------------------------
+# Users & Sessions (web login / accounts)
+# ---------------------------------------------------------------------------
+
+
+def count_users(db_path: Optional[str] = None) -> int:
+    with _LOCK:
+        with db_session(db_path) as conn:
+            init_glass_tables(conn)
+            row = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()
+            return int(row["c"]) if row else 0
+
+
+def create_user(
+    username: str,
+    password_hash: str,
+    salt: str,
+    role: str = "user",
+    display_name: str = "",
+    db_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    uid = f"usr_{uuid.uuid4().hex[:12]}"
+    ts = now_iso()
+    clean_role = role if role in ("owner", "admin", "user") else "user"
+    with _LOCK:
+        with db_session(db_path) as conn:
+            init_glass_tables(conn)
+            conn.execute(
+                """INSERT INTO users (id, username, password_hash, salt, role, display_name, disabled, created_at, last_login_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 0, ?, NULL)""",
+                (uid, username.strip(), password_hash, salt, clean_role, (display_name or username).strip()[:120], ts),
+            )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+    return _row_to_user(row)
+
+
+def _row_to_user(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": row["id"],
+        "username": row["username"],
+        "role": row["role"],
+        "display_name": row["display_name"] or row["username"],
+        "disabled": bool(row["disabled"]),
+        "created_at": row["created_at"],
+        "last_login_at": row["last_login_at"],
+    }
+
+
+def get_user_by_username(username: str, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    with _LOCK:
+        with db_session(db_path) as conn:
+            init_glass_tables(conn)
+            row = conn.execute(
+                "SELECT * FROM users WHERE username = ? COLLATE NOCASE", (username.strip(),)
+            ).fetchone()
+    if not row:
+        return None
+    u = _row_to_user(row)
+    u["_password_hash"] = row["password_hash"]
+    u["_salt"] = row["salt"]
+    return u
+
+
+def get_user_by_id(user_id: str, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    with _LOCK:
+        with db_session(db_path) as conn:
+            init_glass_tables(conn)
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    if not row:
+        return None
+    u = _row_to_user(row)
+    u["_password_hash"] = row["password_hash"]
+    u["_salt"] = row["salt"]
+    return u
+
+
+def list_users(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
+    with _LOCK:
+        with db_session(db_path) as conn:
+            init_glass_tables(conn)
+            rows = conn.execute("SELECT * FROM users ORDER BY created_at ASC").fetchall()
+    return [_row_to_user(r) for r in rows]
+
+
+def update_user(user_id: str, fields: Dict[str, Any], db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    updates: Dict[str, Any] = {}
+    if "display_name" in fields and fields["display_name"] is not None:
+        updates["display_name"] = str(fields["display_name"])[:120]
+    if "role" in fields and fields["role"] in ("owner", "admin", "user"):
+        updates["role"] = fields["role"]
+    if "disabled" in fields and fields["disabled"] is not None:
+        updates["disabled"] = 1 if fields["disabled"] else 0
+    if "password_hash" in fields and fields["password_hash"] is not None:
+        updates["password_hash"] = fields["password_hash"]
+    if "salt" in fields and fields["salt"] is not None:
+        updates["salt"] = fields["salt"]
+    if "last_login_at" in fields:
+        updates["last_login_at"] = fields["last_login_at"]
+    if not updates:
+        return get_user_by_id(user_id, db_path=db_path)
+    with _LOCK:
+        with db_session(db_path) as conn:
+            init_glass_tables(conn)
+            cols = ", ".join(f"{k} = ?" for k in updates)
+            cur = conn.execute(
+                f"UPDATE users SET {cols} WHERE id = ?", list(updates.values()) + [user_id]
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    return _row_to_user(row) if row else None
+
+
+def delete_user(user_id: str, db_path: Optional[str] = None) -> bool:
+    with _LOCK:
+        with db_session(db_path) as conn:
+            init_glass_tables(conn)
+            conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            cur = conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            return int(cur.rowcount or 0) > 0
+
+
+def create_session(user_id: str, db_path: Optional[str] = None, ttl_days: int = 30) -> str:
+    token = secrets.token_urlsafe(40)
+    ts = now_iso()
+    from datetime import datetime, timedelta, timezone
+    expires = (datetime.now(timezone.utc) + timedelta(days=ttl_days)).isoformat().replace("+00:00", "Z")
+    with _LOCK:
+        with db_session(db_path) as conn:
+            init_glass_tables(conn)
+            conn.execute(
+                "INSERT INTO sessions (token, user_id, created_at, expires_at, revoked) VALUES (?, ?, ?, ?, 0)",
+                (token, user_id, ts, expires),
+            )
+    return token
+
+
+def get_session_user(token: str, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    if not token:
+        return None
+    with _LOCK:
+        with db_session(db_path) as conn:
+            init_glass_tables(conn)
+            row = conn.execute(
+                """SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
+                   WHERE s.token = ? AND s.revoked = 0""",
+                (token,),
+            ).fetchone()
+    if not row:
+        return None
+    from datetime import datetime, timezone
+    # check expiry
+    try:
+        exp = datetime.fromisoformat(str(row["expires_at"] if "expires_at" in row.keys() else "").replace("Z", "+00:00"))
+    except Exception:
+        exp = None
+    # sessions row expiry stored separately; re-fetch
+    with _LOCK:
+        with db_session(db_path) as conn:
+            init_glass_tables(conn)
+            srow = conn.execute("SELECT expires_at, revoked FROM sessions WHERE token = ?", (token,)).fetchone()
+    if not srow or srow["revoked"]:
+        return None
+    try:
+        exp = datetime.fromisoformat(str(srow["expires_at"]).replace("Z", "+00:00"))
+        if exp < datetime.now(timezone.utc):
+            return None
+    except Exception:
+        pass
+    u = _row_to_user(row)
+    u["_password_hash"] = row["password_hash"]
+    u["_salt"] = row["salt"]
+    if u["disabled"]:
+        return None
+    return u
+
+
+def revoke_session(token: str, db_path: Optional[str] = None) -> bool:
+    with _LOCK:
+        with db_session(db_path) as conn:
+            init_glass_tables(conn)
+            cur = conn.execute("UPDATE sessions SET revoked = 1 WHERE token = ?", (token,))
+            return int(cur.rowcount or 0) > 0
+
+
+def count_owners(db_path: Optional[str] = None) -> int:
+    with _LOCK:
+        with db_session(db_path) as conn:
+            init_glass_tables(conn)
+            row = conn.execute("SELECT COUNT(*) AS c FROM users WHERE role = 'owner'").fetchone()
+            return int(row["c"]) if row else 0

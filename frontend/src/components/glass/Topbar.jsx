@@ -11,6 +11,7 @@ import {
   ArrowRight,
   Cpu,
   Settings,
+  LogOut,
   Wrench,
   GitBranch,
   CheckSquare,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react'
 import { api } from '../../services/api'
 import { useUIStore } from '../../store/useUIStore'
+import { useAuthStore } from '../../store/useAuthStore'
 import { NAV_ITEMS } from './Dock'
 import { GLASS_SPRING } from './motion'
 
@@ -34,6 +36,8 @@ export function Topbar() {
   const setOmniboxOpen = useUIStore((s) => s.setOmniboxOpen)
   const profileMenuOpen = useUIStore((s) => s.profileMenuOpen)
   const setProfileMenuOpen = useUIStore((s) => s.setProfileMenuOpen)
+  const authUser = useAuthStore((s) => s.user)
+  const authLogout = useAuthStore((s) => s.logout)
   const setMobileDockOpen = useUIStore((s) => s.setMobileDockOpen)
   const pushToast = useUIStore((s) => s.pushToast)
 
@@ -387,6 +391,19 @@ export function Topbar() {
                   <Settings className="h-3.5 w-3.5 text-white/70" />
                   Preferences
                 </button>
+                {authUser && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setProfileMenuOpen(false)
+                      await authLogout()
+                    }}
+                    className="w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs text-rose-200 hover:bg-rose-500/10 transition"
+                  >
+                    <LogOut className="h-3.5 w-3.5 text-rose-300" />
+                    Sign out
+                  </button>
+                )}
               </motion.div>
             </>
           )}

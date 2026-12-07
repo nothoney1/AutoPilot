@@ -1,11 +1,13 @@
-import React, { Suspense, lazy } from 'react'
-import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import React, { Suspense, lazy, useEffect } from 'react'
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AnimatePresence, MotionConfig } from 'framer-motion'
 import { GlassShell } from './components/glass/GlassShell'
 import { Skeleton } from './components/glass/GlassControls'
+import { useAuthStore } from './store/useAuthStore'
 
 const Chat = lazy(() => import('./pages/Chat'))
+const Login = lazy(() => import('./pages/Login'))
 const Automations = lazy(() => import('./pages/Automations'))
 const Tools = lazy(() => import('./pages/Tools'))
 const Activity = lazy(() => import('./pages/Activity'))
@@ -35,6 +37,27 @@ function PageFallback() {
   )
 }
 
+function AuthGate({ children }) {
+  const navigate = useNavigate()
+  const location = useLocation()
+  const { user, loading, loginRequired, refresh } = useAuthStore()
+
+  useEffect(() => {
+    refresh()
+  }, [refresh])
+
+  useEffect(() => {
+    if (!loading && loginRequired && !user && location.pathname !== '/login') {
+      navigate('/login', { replace: true })
+    }
+  }, [loading, loginRequired, user, location.pathname, navigate])
+
+  if (loading) {
+    return <PageFallback />
+  }
+  return children
+}
+
 export default function App() {
   const location = useLocation()
 
@@ -43,8 +66,9 @@ export default function App() {
       <MotionConfig reducedMotion="user">
         <GlassShell>
           <Suspense fallback={<PageFallback />}>
-            <AnimatePresence mode="wait">
-              <Routes location={location} key={location.pathname}>
+            <AuthGate>
+              <AnimatePresence mode="wait">
+                <Routes location={location} key={location.pathname}>
                 {/* Canonical 5 Screens */}
                 <Route path="/" element={<Chat />} />
                 <Route path="/automations" element={<Automations />} />
@@ -61,9 +85,11 @@ export default function App() {
                 <Route path="/analytics" element={<Navigate to="/activity" replace />} />
                 <Route path="/team" element={<Navigate to="/settings?tab=models" replace />} />
                 <Route path="/memory" element={<Navigate to="/settings?tab=memory" replace />} />
+                <Route path="/login" element={<Login />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
             </AnimatePresence>
+            </AuthGate>
           </Suspense>
         </GlassShell>
       </MotionConfig>
