@@ -418,7 +418,7 @@ export function Topbar() {
                     className="w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs text-white/85 hover:bg-white/[0.10] transition"
                   >
                     <LogIn className="h-3.5 w-3.5 text-accent" />
-                    Sign in / Create owner
+                    Sign in with Google
                   </button>
                 )}
               </motion.div>

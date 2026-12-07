@@ -20,6 +20,10 @@ http.interceptors.request.use((config) => {
     if (token) {
       config.headers['Authorization'] = `Bearer ${token}`
     }
+    const session = localStorage.getItem('autopilot_session_token')
+    if (session) {
+      config.headers['X-Session-Token'] = session
+    }
   } catch {
     // ignore storage errors
   }
@@ -149,21 +153,15 @@ export const api = {
 
   auth: {
     status: () => http.get('/auth/status').then((r) => r.data),
-    bootstrap: (payload) => http.post('/auth/bootstrap', payload).then((r) => r.data),
-    login: (payload) => http.post('/auth/login', payload).then((r) => r.data),
+    config: () => http.get('/auth/config').then((r) => r.data),
     logout: () => http.post('/auth/logout').then((r) => r.data),
     me: () => http.get('/auth/me').then((r) => r.data),
   },
 
   users: {
     list: () => http.get('/users').then((r) => r.data.users || []),
-    create: (payload) => http.post('/users', payload).then((r) => r.data.user),
     update: (id, payload) => http.patch(`/users/${encodeURIComponent(id)}`, payload).then((r) => r.data.user),
     remove: (id) => http.delete(`/users/${encodeURIComponent(id)}`).then((r) => r.data),
-  },
-
-  account: {
-    update: (payload) => http.put('/account', payload).then((r) => r.data.user),
   },
 
   uploads: {

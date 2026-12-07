@@ -198,6 +198,15 @@ def create_app(db_path: str = DATABASE_PATH) -> FastAPI:
 
         app.include_router(glass_router)
         app.include_router(glass_ws_router)
+        # Also accept the un-prefixed OAuth callback path older .env files use.
+        from app.api.routes_glass import google_callback_alias_route
+
+        app.add_api_route(
+            "/oauth/google/callback",
+            google_callback_alias_route,
+            methods=["GET"],
+            include_in_schema=False,
+        )
     except ImportError as exc:
         print(f"[autopilot] routes_glass not loaded: {exc}")
 

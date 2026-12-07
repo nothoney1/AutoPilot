@@ -79,10 +79,6 @@ export default function Settings() {
   const [resetHistory, setResetHistory] = useState(false)
   const [resetting, setResetting] = useState(false)
 
-  const [newUser, setNewUser] = useState({ username: '', password: '', role: 'user', display_name: '' })
-  const [creatingUser, setCreatingUser] = useState(false)
-  const [pwForm, setPwForm] = useState({ current: '', next: '' })
-  const [savingPw, setSavingPw] = useState(false)
 
   const wallInputRef = useRef(null)
 
@@ -116,21 +112,6 @@ export default function Settings() {
     queryFn: () => api.users.list(),
     enabled: isOwner,
   })
-
-  const handleCreateUser = async (e) => {
-    e.preventDefault()
-    setCreatingUser(true)
-    try {
-      await api.users.create({ ...newUser })
-      setNewUser({ username: '', password: '', role: 'user', display_name: '' })
-      await refetchUsers()
-      pushToast({ title: 'Account created', severity: 'success' })
-    } catch (err) {
-      pushToast({ title: 'Create failed', detail: err.message, severity: 'error' })
-    } finally {
-      setCreatingUser(false)
-    }
-  }
 
   useEffect(() => {
     if (profile) setProfileForm(profile)
@@ -527,44 +508,13 @@ export default function Settings() {
             </GlassCard>
           ) : (
             <>
-              <GlassCard className="space-y-3">
-                <h2 className="text-sm font-semibold text-white">Create account</h2>
-                <form onSubmit={handleCreateUser} className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
-                  <input
-                    required
-                    placeholder="Username"
-                    value={newUser.username}
-                    onChange={(e) => setNewUser({ ...newUser, username: e.target.value })}
-                    className="rounded-xl bg-white/[0.08] border border-white/[0.14] px-3 py-1.5 text-xs text-white"
-                  />
-                  <input
-                    required
-                    type="password"
-                    placeholder="Password"
-                    value={newUser.password}
-                    onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
-                    className="rounded-xl bg-white/[0.08] border border-white/[0.14] px-3 py-1.5 text-xs text-white"
-                  />
-                  <input
-                    placeholder="Display name"
-                    value={newUser.display_name}
-                    onChange={(e) => setNewUser({ ...newUser, display_name: e.target.value })}
-                    className="rounded-xl bg-white/[0.08] border border-white/[0.14] px-3 py-1.5 text-xs text-white"
-                  />
-                  <div className="flex gap-2">
-                    <select
-                      value={newUser.role}
-                      onChange={(e) => setNewUser({ ...newUser, role: e.target.value })}
-                      className="flex-1 rounded-xl bg-white/[0.08] border border-white/[0.14] px-2 py-1.5 text-xs text-white"
-                    >
-                      <option value="user">User</option>
-                      <option value="admin">Admin</option>
-                    </select>
-                    <GlassButton type="submit" size="sm" variant="primary" loading={creatingUser}>
-                      Add
-                    </GlassButton>
-                  </div>
-                </form>
+              <GlassCard className="space-y-2">
+                <h2 className="text-sm font-semibold text-white">Google accounts</h2>
+                <p className="text-xs leading-relaxed text-white/60">
+                  Accounts are created the first time someone signs in with Google. Use{' '}
+                  <span className="font-mono text-white/80">OWNER_EMAIL</span> to decide who
+                  becomes owner; everyone else signs in as a user and can be promoted to admin here.
+                </p>
               </GlassCard>
 
               <GlassCard className="space-y-2.5">
@@ -581,9 +531,24 @@ export default function Settings() {
                           <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/[0.08] text-white/70">{u.role}</span>
                           {u.disabled && <span className="text-[10px] text-rose-300">disabled</span>}
                         </div>
-                        <div className="text-[11px] text-white/50 font-mono">{u.username}</div>
+                        <div className="text-[11px] text-white/50 font-mono">
+                          {u.email || u.username}
+                        </div>
                       </div>
-                      <div className="flex gap-2">
+                      <div className="flex gap-2 items-center">
+                        {u.role !== 'owner' && (
+                          <select
+                            value={u.role}
+                            onChange={async (e) => {
+                              await api.users.update(u.id, { role: e.target.value })
+                              await refetchUsers()
+                            }}
+                            className="rounded-lg bg-white/[0.08] border border-white/[0.14] px-2 py-1 text-[11px] text-white"
+                          >
+                            <option value="user">User</option>
+                            <option value="admin">Admin</option>
+                          </select>
+                        )}
                         <GlassButton
                           size="xs"
                           variant="secondary"
@@ -869,48 +834,6 @@ export default function Settings() {
               </div>
             </GlassCard>
           </div>
-
-          {/* Account password */}
-          <GlassCard className="space-y-3">
-            <h2 className="text-sm font-semibold text-white">Account</h2>
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault()
-                setSavingPw(true)
-                try {
-                  await api.account.update({
-                    current_password: pwForm.current,
-                    new_password: pwForm.next,
-                  })
-                  setPwForm({ current: '', next: '' })
-                  pushToast({ title: 'Password updated', severity: 'success' })
-                } catch (err) {
-                  pushToast({ title: 'Password update failed', detail: err.message, severity: 'error' })
-                } finally {
-                  setSavingPw(false)
-                }
-              }}
-              className="grid grid-cols-1 sm:grid-cols-3 gap-2.5"
-            >
-              <input
-                type="password"
-                placeholder="Current password"
-                value={pwForm.current}
-                onChange={(e) => setPwForm({ ...pwForm, current: e.target.value })}
-                className="rounded-xl bg-white/[0.08] border border-white/[0.14] px-3 py-1.5 text-xs text-white"
-              />
-              <input
-                type="password"
-                placeholder="New password (min 6)"
-                value={pwForm.next}
-                onChange={(e) => setPwForm({ ...pwForm, next: e.target.value })}
-                className="rounded-xl bg-white/[0.08] border border-white/[0.14] px-3 py-1.5 text-xs text-white"
-              />
-              <GlassButton type="submit" size="sm" variant="primary" loading={savingPw}>
-                Change password
-              </GlassButton>
-            </form>
-          </GlassCard>
 
           {/* Danger Zone */}
           <GlassCard className="border-rose-400/25">

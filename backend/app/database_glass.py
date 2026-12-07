@@ -113,8 +113,10 @@ GLASS_SCHEMA = [
     CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-        password_hash TEXT NOT NULL,
-        salt TEXT NOT NULL,
+        password_hash TEXT NOT NULL DEFAULT '',
+        salt TEXT NOT NULL DEFAULT '',
+        email TEXT COLLATE NOCASE,
+        google_sub TEXT,
         role TEXT NOT NULL DEFAULT 'user',
         display_name TEXT NOT NULL DEFAULT '',
         disabled INTEGER NOT NULL DEFAULT 0,
@@ -133,6 +135,13 @@ GLASS_SCHEMA = [
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id)",
+    """
+    CREATE TABLE IF NOT EXISTS oauth_states (
+        state TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        next_path TEXT NOT NULL DEFAULT '/'
+    )
+    """,
 ]
 
 
@@ -153,6 +162,21 @@ def init_glass_tables(conn: sqlite3.Connection) -> None:
     """Create Glass OS tables inside an open SQLite connection."""
     for ddl in GLASS_SCHEMA:
         conn.execute(ddl)
+    # Migrate pre-OAuth databases that predate the email/google_sub columns.
+    try:
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+    except sqlite3.Error:
+        existing = set()
+    if existing:
+        if "email" not in existing:
+            conn.execute("ALTER TABLE users ADD COLUMN email TEXT")
+        if "google_sub" not in existing:
+            conn.execute("ALTER TABLE users ADD COLUMN google_sub TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users (email)")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub "
+            "ON users (google_sub) WHERE google_sub IS NOT NULL"
+        )
 
 
 def _ensure_tables(db_path: Optional[str] = None) -> None:
@@ -1222,15 +1246,138 @@ def create_user(
 
 
 def _row_to_user(row: sqlite3.Row) -> Dict[str, Any]:
+    keys = row.keys()
     return {
         "id": row["id"],
         "username": row["username"],
+        "email": row["email"] if "email" in keys else None,
+        "google_sub": row["google_sub"] if "google_sub" in keys else None,
+        "has_password": bool(row["password_hash"]) if "password_hash" in keys else False,
         "role": row["role"],
         "display_name": row["display_name"] or row["username"],
         "disabled": bool(row["disabled"]),
         "created_at": row["created_at"],
         "last_login_at": row["last_login_at"],
     }
+
+
+def get_user_by_email(email: str, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    if not email:
+        return None
+    with _LOCK:
+        with db_session(db_path) as conn:
+            init_glass_tables(conn)
+            row = conn.execute(
+                "SELECT * FROM users WHERE email = ? COLLATE NOCASE LIMIT 1", (email.strip(),)
+            ).fetchone()
+    return _row_to_user(row) if row else None
+
+
+def get_user_by_google_sub(sub: str, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    if not sub:
+        return None
+    with _LOCK:
+        with db_session(db_path) as conn:
+            init_glass_tables(conn)
+            row = conn.execute("SELECT * FROM users WHERE google_sub = ? LIMIT 1", (sub,)).fetchone()
+    return _row_to_user(row) if row else None
+
+
+def create_oauth_user(
+    username: str,
+    email: str,
+    google_sub: str,
+    role: str = "user",
+    display_name: str = "",
+    db_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    uid = f"usr_{uuid.uuid4().hex[:12]}"
+    ts = now_iso()
+    clean_role = role if role in ("owner", "admin", "user") else "user"
+    with _LOCK:
+        with db_session(db_path) as conn:
+            init_glass_tables(conn)
+            conn.execute(
+                """INSERT INTO users
+                   (id, username, password_hash, salt, email, google_sub, role, display_name, disabled, created_at, last_login_at)
+                   VALUES (?, ?, '', '', ?, ?, ?, ?, 0, ?, ?)""",
+                (
+                    uid,
+                    username.strip(),
+                    (email or "").strip().lower() or None,
+                    google_sub,
+                    clean_role,
+                    (display_name or username).strip()[:120],
+                    ts,
+                    ts,
+                ),
+            )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+    return _row_to_user(row)
+
+
+def link_google_identity(
+    user_id: str, google_sub: str, email: str, db_path: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    with _LOCK:
+        with db_session(db_path) as conn:
+            init_glass_tables(conn)
+            conn.execute(
+                "UPDATE users SET google_sub = ?, email = COALESCE(NULLIF(email, ''), ?) WHERE id = ?",
+                (google_sub, (email or "").strip().lower() or None, user_id),
+            )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    return _row_to_user(row) if row else None
+
+
+def create_oauth_state(
+    state: str, next_path: str = "/", db_path: Optional[str] = None
+) -> None:
+    with _LOCK:
+        with db_session(db_path) as conn:
+            init_glass_tables(conn)
+            conn.execute(
+                "INSERT INTO oauth_states (state, created_at, next_path) VALUES (?, ?, ?)",
+                (state, now_iso(), (next_path or "/")[:300]),
+            )
+
+
+def consume_oauth_state(
+    state: str, max_age_seconds: int = 600, db_path: Optional[str] = None
+) -> Optional[str]:
+    """Validate and delete a pending OAuth state, returning its next path."""
+    if not state:
+        return None
+    with _LOCK:
+        with db_session(db_path) as conn:
+            init_glass_tables(conn)
+            row = conn.execute(
+                "SELECT created_at, next_path FROM oauth_states WHERE state = ?", (state,)
+            ).fetchone()
+            if not row:
+                return None
+            conn.execute("DELETE FROM oauth_states WHERE state = ?", (state,))
+            conn.execute(
+                "DELETE FROM oauth_states WHERE created_at < ?",
+                (_iso_before(max_age_seconds),),
+            )
+    age_ok = True
+    try:
+        from datetime import datetime, timezone
+
+        created = datetime.fromisoformat(str(row["created_at"]).replace("Z", "+00:00"))
+        age_ok = (datetime.now(timezone.utc) - created).total_seconds() <= max_age_seconds
+    except Exception:
+        age_ok = True
+    return row["next_path"] if age_ok else None
+
+
+def _iso_before(seconds: int) -> str:
+    from datetime import datetime, timedelta, timezone
+
+    return (datetime.now(timezone.utc) - timedelta(seconds=max(seconds * 4, 3600))).isoformat().replace(
+        "+00:00", "Z"
+    )
 
 
 def get_user_by_username(username: str, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:

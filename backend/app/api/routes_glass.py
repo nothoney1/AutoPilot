@@ -46,10 +46,8 @@ from app.database import (
 from app.database_glass import (
     count_owners,
     count_users,
-    create_user,
     delete_user,
     get_user_by_id,
-    get_user_by_username,
     list_users,
     revoke_session,
     update_user,
@@ -197,34 +195,10 @@ class SettingsResetRequest(BaseModel):
     clear_history: bool = False
 
 
-class BootstrapOwnerRequest(BaseModel):
-    username: str = Field(min_length=3, max_length=64)
-    password: str = Field(min_length=6, max_length=256)
-    display_name: str = ""
-
-
-class LoginRequest(BaseModel):
-    username: str
-    password: str
-
-
-class CreateUserRequest(BaseModel):
-    username: str = Field(min_length=3, max_length=64)
-    password: str = Field(min_length=6, max_length=256)
-    role: str = "user"
-    display_name: str = ""
-
-
 class UpdateUserRequest(BaseModel):
     display_name: Optional[str] = None
     role: Optional[str] = None
     disabled: Optional[bool] = None
-
-
-class UpdateAccountRequest(BaseModel):
-    display_name: Optional[str] = None
-    current_password: Optional[str] = None
-    new_password: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -1079,52 +1053,95 @@ def _require_owner(request: Request) -> Dict[str, Any]:
 
 @glass_router.get("/auth/status")
 def get_auth_status(request: Request) -> Dict[str, Any]:
+    from app.auth import google_config
     from app.security import get_configured_api_token, is_local_client
 
     client_host = request.client.host if request.client else ""
     user = _current_user(request)
+    cfg = google_config()
     return {
         "auth_required": bool(get_configured_api_token()),
         "is_localhost": is_local_client(client_host),
         "login_enabled": count_users(db_path=_db(request)) > 0,
+        "provider": "google",
+        "google_enabled": cfg["enabled"],
         "user": _public_user(user) if user else None,
     }
 
 
-@glass_router.post("/auth/bootstrap")
-def bootstrap_owner_route(payload: BootstrapOwnerRequest, request: Request) -> Dict[str, Any]:
-    from app.auth import bootstrap_owner, validate_credentials
-    from app.security import is_local_client
+@glass_router.get("/auth/config")
+def auth_config_route() -> Dict[str, Any]:
+    from app.auth import google_config
 
-    db_path = _db(request)
-    client_host = request.client.host if request.client else ""
-    if count_users(db_path=db_path) > 0:
-        raise HTTPException(status_code=409, detail="An owner account already exists. Please log in.")
-    # Bootstrap is only allowed from localhost (first-run setup).
-    if not is_local_client(client_host):
-        raise HTTPException(status_code=403, detail="Bootstrap is only allowed from localhost")
-    err = validate_credentials(payload.username, payload.password)
-    if err:
-        raise HTTPException(status_code=400, detail=err)
-    try:
-        user, token = bootstrap_owner(
-            payload.username, payload.password, payload.display_name, db_path=db_path
+    cfg = google_config()
+    return {
+        "provider": "google",
+        "google_enabled": cfg["enabled"],
+        "redirect_uri": cfg["redirect_uri"],
+    }
+
+
+@glass_router.get("/auth/google/start")
+def google_start_route(request: Request, next: str = "/") -> Any:
+    from fastapi.responses import RedirectResponse
+
+    from app.auth import google_config, start_google_login
+
+    if not google_config()["enabled"]:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Google sign-in is not configured. Set GOOGLE_CLIENT_ID and "
+                "GOOGLE_CLIENT_SECRET in backend/.env and restart the backend."
+            ),
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"token": token, "user": _public_user(user)}
+    safe_next = next if next.startswith("/") and not next.startswith("//") else "/"
+    url = start_google_login(safe_next, db_path=_db(request))
+    return RedirectResponse(url, status_code=302)
 
 
-@glass_router.post("/auth/login")
-def login_route(payload: LoginRequest, request: Request) -> Dict[str, Any]:
-    from app.auth import login
+@glass_router.get("/auth/google/callback")
+def google_callback_route(
+    request: Request,
+    code: str = "",
+    state: str = "",
+    error: str = "",
+) -> Any:
+    from urllib.parse import urlencode
 
-    db_path = _db(request)
+    from fastapi.responses import RedirectResponse
+
+    from app.auth import finish_google_login, google_config, google_redirect_target
+
+    origin = google_config()["frontend_origin"]
+
+    def fail(message: str) -> Any:
+        return RedirectResponse(
+            f"{origin}/login?{urlencode({'error': message})}", status_code=302
+        )
+
+    if error:
+        return fail("Sign-in was cancelled.")
+    if not code or not state:
+        return fail("Sign-in response was incomplete. Please try again.")
     try:
-        user, token = login(payload.username, payload.password, db_path=db_path)
+        _user, token, next_path = finish_google_login(code, state, db_path=_db(request))
     except ValueError as exc:
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
-    return {"token": token, "user": _public_user(user)}
+        return fail(str(exc))
+    except Exception:
+        return fail("Could not complete Google sign-in. Please try again.")
+    return RedirectResponse(google_redirect_target(token, next_path), status_code=302)
+
+
+@glass_router.get("/oauth/google/callback", include_in_schema=False)
+def google_callback_alias_route(
+    request: Request,
+    code: str = "",
+    state: str = "",
+    error: str = "",
+) -> Any:
+    """Accept the shorter callback path some existing .env files configure."""
+    return google_callback_route(request, code=code, state=state, error=error)
 
 
 @glass_router.post("/auth/logout")
@@ -1152,32 +1169,6 @@ def list_users_route(request: Request) -> Dict[str, Any]:
     return {"users": [_public_user(u) for u in list_users(db_path=db_path)]}
 
 
-@glass_router.post("/users")
-def create_user_route(payload: CreateUserRequest, request: Request) -> Dict[str, Any]:
-    _require_owner(request)
-    from app.auth import hash_password, validate_credentials
-
-    db_path = _db(request)
-    err = validate_credentials(payload.username, payload.password)
-    if err:
-        raise HTTPException(status_code=400, detail=err)
-    if payload.role not in ("admin", "user"):
-        raise HTTPException(status_code=400, detail="Role must be 'admin' or 'user'")
-    existing = get_user_by_username(payload.username, db_path=db_path)
-    if existing:
-        raise HTTPException(status_code=409, detail="Username already taken")
-    salt, h = hash_password(payload.password)
-    user = create_user(
-        username=payload.username,
-        password_hash=h,
-        salt=salt,
-        role=payload.role,
-        display_name=payload.display_name or payload.username,
-        db_path=db_path,
-    )
-    return {"user": _public_user(user)}
-
-
 @glass_router.patch("/users/{user_id}")
 def update_user_route(user_id: str, payload: UpdateUserRequest, request: Request) -> Dict[str, Any]:
     owner = _require_owner(request)
@@ -1185,7 +1176,6 @@ def update_user_route(user_id: str, payload: UpdateUserRequest, request: Request
     target = get_user_by_id(user_id, db_path=db_path)
     if not target:
         raise HTTPException(status_code=404, detail="User not found")
-    # Prevent demoting/disabling the last owner
     if target["role"] == "owner" and (payload.role and payload.role != "owner"):
         if count_owners(db_path=db_path) <= 1:
             raise HTTPException(status_code=400, detail="Cannot demote the last owner")
@@ -1217,38 +1207,6 @@ def delete_user_route(user_id: str, request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="Cannot delete the last owner")
     ok = delete_user(user_id, db_path=db_path)
     return {"deleted": ok}
-
-
-@glass_router.put("/account")
-def update_account_route(payload: UpdateAccountRequest, request: Request) -> Dict[str, Any]:
-    from app.auth import hash_password, verify_password
-
-    user = _current_user(request)
-    if not user:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    db_path = _db(request)
-    fields: Dict[str, Any] = {}
-    if payload.display_name is not None:
-        fields["display_name"] = payload.display_name
-    if payload.new_password:
-        if not payload.current_password:
-            raise HTTPException(status_code=400, detail="Current password required")
-        if not verify_password(payload.current_password, user["_salt"], user["_password_hash"]):
-            raise HTTPException(status_code=400, detail="Current password is incorrect")
-        if len(payload.new_password) < 6:
-            raise HTTPException(status_code=400, detail="New password too short")
-        salt, h = hash_password(payload.new_password)
-        fields["password_hash"] = h
-        fields["salt"] = salt
-    if fields:
-        update_user(user["id"], fields, db_path=db_path)
-    refreshed = get_user_by_id(user["id"], db_path=db_path)
-    return {"user": _public_user(refreshed)}
-
-
-# ---------------------------------------------------------------------------
-# Profile, Glass App Settings & Safe Reset
-# ---------------------------------------------------------------------------
 
 
 @glass_router.get("/profile")

@@ -18,10 +18,19 @@ export const useAuthStore = create((set, get) => ({
   token: readToken(),
   loading: true,
   loginRequired: false,
+  googleEnabled: false,
 
   setToken: (t) => {
     writeToken(t)
     set({ token: t || '' })
+  },
+
+  /** Store the session issued by the Google callback and load the account. */
+  completeLogin: async (token) => {
+    get().setToken(token)
+    const me = await api.authMe()
+    set({ user: me?.user || null })
+    return me?.user || null
   },
 
   refresh: async () => {
@@ -29,6 +38,7 @@ export const useAuthStore = create((set, get) => ({
     try {
       const status = await api.authStatus()
       const loginRequired = !!status?.login_enabled
+      const googleEnabled = !!status?.google_enabled
       let user = status?.user || null
       const token = get().token
       if (token && !user) {
@@ -41,26 +51,12 @@ export const useAuthStore = create((set, get) => ({
           user = null
         }
       }
-      set({ user, loginRequired, loading: false })
-      return { user, loginRequired }
+      set({ user, loginRequired, googleEnabled, loading: false })
+      return { user, loginRequired, googleEnabled }
     } catch {
       set({ loading: false })
-      return { user: null, loginRequired: false }
+      return { user: null, loginRequired: false, googleEnabled: false }
     }
-  },
-
-  bootstrap: async (username, password, displayName) => {
-    const res = await api.authBootstrap({ username, password, display_name: displayName })
-    get().setToken(res.token)
-    set({ user: res.user })
-    return res.user
-  },
-
-  login: async (username, password) => {
-    const res = await api.authLogin({ username, password })
-    get().setToken(res.token)
-    set({ user: res.user })
-    return res.user
   },
 
   logout: async () => {
