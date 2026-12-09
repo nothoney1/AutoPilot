@@ -11,6 +11,18 @@
 
 ---
 
+## Research Paper
+
+**Autonomous AI Automation Agents: Architectures, Tool Use, Web & OS Interaction, Memory, Security, and Open Challenges**
+
+A literature synthesis of 26 peer-reviewed and arXiv studies (2022–2025). It covers agent taxonomies, tool-use loops (ReAct, Toolformer, Reflexion, Voyager), context and memory systems (MemGPT, Agent Workflow Memory), web and workplace benchmarks (Mind2Web, SeeAct, WebArena), multi-agent coordination, and security of agent protocols.
+
+**[Read the paper (PDF, 25 pages)](docs/Autonomous_AI_Automation_Agents_Research_Paper.pdf)**
+
+Status: literature review, not yet peer reviewed. It is a preprint for reading and comment.
+
+---
+
 ## Capability Demo
 
 > **Demo Preview (GIF Placeholder):**
@@ -178,6 +190,7 @@ Tests run offline without requiring live Ollama or OAuth credentials by using mo
 - [Academic Project Report](docs/REPORT.md) — Full formal report covering literature review, implementation, evaluation, and discussion
 - [Viva Demo Script](docs/VIVA_DEMO_SCRIPT.md) — Minute-by-minute live demonstration guide and Q&A preparation
 - [OAuth Credentials Setup](docs/SETUP_CREDENTIALS.md) — Step-by-step guide for wiring YouTube, Instagram, X, Gmail, and Calendar
+- [Research Paper (PDF)](docs/Autonomous_AI_Automation_Agents_Research_Paper.pdf) — Literature synthesis of 26 studies on autonomous AI agents
 
 ---
 
